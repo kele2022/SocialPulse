@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import logging
+import random
 from datetime import datetime
 
 from config import CONFIG
@@ -17,50 +18,68 @@ logger = logging.getLogger(__name__)
 _SCRAPE_JS = """
 (function() {
     let results = [];
-    // 通过 <a href="/direct/t/"> 锚点定位对话
-    let links = document.querySelectorAll('a[href*="/direct/t/"]');
-    for (let link of links) {
-        let row = link.closest('[role="listitem"]') || link.parentElement;
-        let spans = row.querySelectorAll('span');
-        let data = {thread_url: link.getAttribute('href')};
+    // IG 当前 DOM：对话行是 div[role="button"] 且包含 img（头像）
+    let buttons = document.querySelectorAll('div[role="button"]');
+    // 时间正则（多语言：中文/英文/泰文）
+    let timeRegex = /^(\\d+\\s*(天|周|小时|分钟|秒|[dhmsw]|ชั่วโมง|นาที|วัน|สัปดาห์)|在线|刚刚|昨天|Active|Just now|Yesterday|เมื่อวาน|\\d+\\s*分钟前在线)/;
+    let mePrefix = /^(你[：:]\\s*|You:\\s*|คุณ:\\s*|You sent |你发送了)/;
 
-        // 提取所有 span 文本
-        let texts = [];
-        for (let s of spans) {
-            let t = s.textContent.trim();
-            if (t && t.length > 0) texts.push(t);
-        }
+    for (let btn of buttons) {
+        if (!btn.querySelector('img')) continue;
+        let text = btn.innerText.trim();
+        // 对话行必须包含 "·" 分隔符（消息行）或在线状态
+        let isConversation = text.includes('·') || /\\d+\\s*分钟前在线/.test(text);
+        if (!isConversation) continue;
 
-        // 时间正则（多语言：中文/英文/泰文）
-        let timeRegex = /^(\\d+\\s*(天|周|小时|分钟|秒|[dhmsw]|ชั่วโมง|นาที|วัน|สัปดาห์)|在线|刚刚|昨天|Active|Just now|Yesterday|เมื่อวาน)/;
+        // 按换行分割，去除空白行和 "·"
+        let lines = text.split('\\n').map(l => l.trim()).filter(l => l.length > 0 && l !== '·' && l !== '\\u00a0');
+        if (lines.length < 1) continue;
+
+        let data = {};
+        data.display_name = lines[0];
 
         // 从后向前找时间
-        for (let i = texts.length - 1; i >= 0; i--) {
-            if (timeRegex.test(texts[i])) {
-                data.relative_time = texts[i];
-                texts.splice(i, 1);
+        for (let i = lines.length - 1; i >= 1; i--) {
+            if (timeRegex.test(lines[i])) {
+                data.relative_time = lines[i];
+                lines.splice(i, 1);
                 break;
             }
         }
 
-        // 第一个非空文本 = 名字（过滤掉已知 UI 文本）
-        if (texts.length > 0) data.display_name = texts[0];
-
-        // 最后一个文本 = 消息预览
-        if (texts.length > 1) {
-            let msg = texts[texts.length - 1];
-            // 多语言 "你：" 前缀检测
-            let mePrefix = /^(你：|You:|คุณ:|You sent |你发送了)/;
+        // 第二行（如果有）= 消息预览
+        if (lines.length > 1) {
+            let msg = lines[1];
             if (mePrefix.test(msg)) {
-                data.snippet_sender = "me";
-                data.last_message = msg.replace(mePrefix, "").trim();
+                data.snippet_sender = 'me';
+                data.last_message = msg.replace(mePrefix, '').trim();
             } else {
-                data.snippet_sender = "them";
+                data.snippet_sender = 'them';
                 data.last_message = msg;
             }
+        } else {
+            // 只有名字没有消息（如仅显示在线状态）
+            data.snippet_sender = '';
+            data.last_message = '';
         }
 
-        if (data.display_name && data.thread_url) results.push(data);
+        // 无 thread_url（IG 当前 DOM 不包含链接），用 display_name 作为标识
+        data.thread_url = data.display_name;
+
+        // 尝试从 DOM 提取 thread_id
+        data.thread_id = '';
+        var parent = btn;
+        for (var p = 0; p < 15; p++) {
+            if (!parent) break;
+            var link = parent.querySelector('a[href*="/direct/t/"]');
+            if (link) {
+                var m = link.href.match(/\\/direct\\/t\\/(\\d+)\\//);
+                if (m) { data.thread_id = m[1]; break; }
+            }
+            parent = parent.parentElement;
+        }
+
+        if (data.display_name) results.push(data);
     }
 
     return JSON.stringify(results);
@@ -104,6 +123,90 @@ async def scrape_inbox(ws):
         except Exception:
             pass
         return []
+
+
+_SCROLL_INBOX_JS = """
+(function() {
+    var allDivs = document.querySelectorAll('div');
+    var container = null;
+    for (var i = 0; i < allDivs.length; i++) {
+        var d = allDivs[i];
+        var style = window.getComputedStyle(d);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && d.scrollHeight > 100) {
+            var rect = d.getBoundingClientRect();
+            if (rect.left < 400 && rect.width > 50 && rect.width < 500) {
+                container = d;
+                break;
+            }
+        }
+    }
+    if (!container) return 'no_container';
+
+    var oldScrollTop = container.scrollTop;
+    var maxScroll = container.scrollHeight - container.clientHeight;
+    container.scrollTop = Math.min(maxScroll, container.scrollTop + 600);
+    return container.scrollTop > oldScrollTop ? 'scrolled' : 'at_bottom';
+})()
+"""
+
+
+async def scroll_inbox_down(ws) -> str:
+    """Scroll inbox sidebar down to load more conversations.
+
+    Returns: 'scrolled' | 'at_bottom' | 'no_container'
+    """
+    try:
+        result = await cdp_core.js(ws, _SCROLL_INBOX_JS, timeout=5)
+        return result or "no_container"
+    except Exception as e:
+        logger.warning(f"收件箱滚动失败: {e}")
+        return "error"
+
+
+async def scrape_inbox_full(ws, max_scrolls=15) -> list:
+    """带滚动的收件箱抓取，加载所有可见对话。
+
+    循环: 抓取 → 去重合并 → 滚动 → 等待加载 → 重复
+    直到连续 2 次无新对话或到达底部。
+    """
+    all_conversations = []
+    seen_names = set()
+    no_new_count = 0
+
+    for scroll_num in range(max_scrolls + 1):
+        batch = await scrape_inbox(ws)
+        new_count = 0
+
+        for conv in batch:
+            name = conv.get("display_name", "")
+            if name and name not in seen_names:
+                all_conversations.append(conv)
+                seen_names.add(name)
+                new_count += 1
+
+        if scroll_num == 0:
+            logger.info(f"收件箱初始可见: {len(all_conversations)} 个对话")
+
+        if new_count == 0:
+            no_new_count += 1
+            if no_new_count >= 2:
+                logger.info(f"收件箱滚动结束: 连续 {no_new_count} 次无新对话")
+                break
+        else:
+            no_new_count = 0
+
+        if scroll_num >= max_scrolls:
+            break
+
+        result = await scroll_inbox_down(ws)
+        if result != "scrolled":
+            logger.info(f"收件箱已到底部 ({result})")
+            break
+
+        await asyncio.sleep(random.uniform(1.5, 2.5))
+
+    logger.info(f"收件箱滚动完成: 共 {len(all_conversations)} 个对话 (滚动 {scroll_num} 次)")
+    return all_conversations
 
 
 async def load_last_state():
@@ -225,9 +328,9 @@ async def check_for_new():
         ws = await cdp_core.connect()
         try:
             # 导航到收件箱
-            await cdp_core.nav(ws, "https://www.instagram.com/direct/inbox/", 5)
+            await cdp_core.nav(ws, "https://www.instagram.com/direct/inbox/", 7)
             await cdp_core.dismiss_popups(ws)
-            await asyncio.sleep(2)
+            await asyncio.sleep(3)
 
             # 检查登录状态
             login_ok = await cdp_core.check_login(ws)
@@ -262,7 +365,8 @@ async def check_for_new():
                 contacts_db.add_message(
                     msg["display_name"],
                     msg["display_name"],  # sender = 对方
-                    msg["last_message"]
+                    msg["last_message"],
+                    sync_source="inbox_preview",
                 )
 
         finally:

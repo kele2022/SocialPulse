@@ -114,9 +114,32 @@ async def send_message(ws, message):
     return {"success": True}
 
 
+async def send_via_profile(ws, username, message):
+    """通过用户主页发送消息（联系人不在收件箱时的备用方案）
+
+    流程：导航到主页 -> 点击"发消息" -> 等待弹窗 -> 输入发送
+    """
+    profile_url = f"https://www.instagram.com/{username}/"
+    await cdp_core.nav(ws, profile_url, 5)
+    await cdp_core.dismiss_popups(ws)
+
+    # 点击"发消息"按钮
+    click_js = '(function(){var bs=document.querySelectorAll("button,[role=\\"button\\"]");for(var i=0;i<bs.length;i++){var t=bs[i].textContent.trim();if(t==="\u53d1\u6d88\u606f"||t==="Message"){bs[i].click();return "clicked"}}return "not_found"})()'
+    click = await cdp_core.js(ws, click_js)
+
+    if click != "clicked":
+        return {"success": False, "error": f"Profile '{username}' has no message button"}
+
+    await asyncio.sleep(4)
+
+    # 发送消息
+    return await send_message(ws, message)
+
+
 async def reply_to(contact_name, message):
     """完整回复流程：连接 -> 导航 -> 找联系人 -> 发送 -> 记录
 
+    先在收件箱中查找联系人，找不到则尝试通过用户主页发送。
     返回: {"success": True/False, "error": "...", "screenshot": "..."}
     """
     await cdp_core.acquire_lock()
@@ -129,10 +152,25 @@ async def reply_to(contact_name, message):
             # 找到并点击联系人
             click = await find_and_click_contact(ws, contact_name)
             if not click.get("success"):
+                # 收件箱找不到，尝试通过主页发送
+                logger.info(f"Contact '{contact_name}' not in inbox, trying profile...")
+                profile_result = await send_via_profile(ws, contact_name, message)
+                if profile_result.get("success"):
+                    await asyncio.sleep(2)
+                    contacts_db.add_message(contact_name, "me", message)
+                    shot = await cdp_core.screenshot(ws)
+                    return {
+                        "success": True,
+                        "contact": contact_name,
+                        "message": message,
+                        "screenshot": shot,
+                        "via": "profile"
+                    }
+                # 两种方式都失败
                 shot = await cdp_core.screenshot(ws)
                 result = {
                     "success": False,
-                    "error": f"Contact '{contact_name}' not found",
+                    "error": f"Contact '{contact_name}' not found in inbox or profile",
                     "screenshot": shot
                 }
                 if "available" in click:

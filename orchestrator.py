@@ -1,186 +1,309 @@
-#!/usr/bin/env python3
-"""主程序入口 - 启动 TG Bot + IG 轮询，并行运行，统一错误处理"""
+"""orchestrator.py -- 编排器 + 工厂组合根。
+
+仅依赖 ABC 接口，不直接导入任何具体实现模块。
+"""
+
+from __future__ import annotations
 
 import asyncio
 import logging
 import random
-import signal
+from datetime import datetime
 from pathlib import Path
 
-from config import CONFIG
-import cdp_core
-import ig_monitor
-import ig_sender
-import ai_suggest
-import tg_bot
-import contacts_db
-
-# 日志配置
-log_dir = Path(CONFIG["log_dir"])
-log_dir.mkdir(exist_ok=True)
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    handlers=[
-        logging.FileHandler(log_dir / "ig_bot.log", encoding="utf-8"),
-        logging.StreamHandler()
-    ]
+from interfaces import (
+    BrowserAutomation, ContactStore, MessageSyncer, NotificationChannel,
+    PlatformMonitor, PlatformSender, RelationshipTracker, SuggestionEngine,
 )
-logger = logging.getLogger("orchestrator")
+from models import (
+    CheckResult, NotificationEvent, OpenerContext, RelationshipStage,
+    SuggestionContext, SyncMode, UserAction,
+)
+from config import CONFIG
 
-# 状态
-_running = True
-_error_count = 0
-
-
-async def poll_once(tg_app):
-    """执行一次轮询：检查新消息 -> 存数据库 -> AI 建议 -> TG 通知"""
-    global _error_count
-
-    # 确保 Chrome 运行
-    chrome_ok = await cdp_core.ensure_chrome()
-    if not chrome_ok:
-        logger.error("Chrome failed to start")
-        await tg_app.bot.send_message(CONFIG["tg_chat_id"], "⚠️ Chrome 启动失败，请检查")
-        return
-
-    # 检查新消息
-    result = await ig_monitor.check_for_new()
-
-    if result.get("error"):
-        _error_count += 1
-        logger.error(f"Poll error ({_error_count}): {result['error']}")
-        if "login" in str(result["error"]).lower():
-            await tg_app.bot.send_message(CONFIG["tg_chat_id"], "⚠️ IG 登录已过期，请手动登录")
-        return
-
-    if not result.get("login_ok"):
-        await tg_app.bot.send_message(CONFIG["tg_chat_id"], "⚠️ IG 未登录，请在 Chrome 中登录")
-        return
-
-    _error_count = 0  # 成功则重置
-    new_messages = result.get("new_messages", [])
-
-    for msg in new_messages:
-        contact_name = msg["display_name"]
-        incoming = msg["last_message"]
-
-        # AI 建议
-        history = contacts_db.get_messages(contact_name, limit=10)
-        contact_info = contacts_db.get_contact(contact_name)
-        suggestions = await ai_suggest.get_suggestions(
-            contact_name, incoming, history, contact_info
-        )
-
-        # TG 通知
-        await tg_bot.notify_new_message(tg_app, contact_name, incoming, suggestions)
-        logger.info(f"New message from {contact_name}: {incoming[:30]}...")
+logger = logging.getLogger(__name__)
 
 
-async def reply_consumer(tg_app):
-    """消费回复队列，统一调度 CDP 操作"""
-    while _running:
-        try:
-            request = await asyncio.wait_for(tg_bot.reply_queue.get(), timeout=1.0)
-        except asyncio.TimeoutError:
-            continue
+class Orchestrator:
+    """编排所有子系统，仅依赖 ABC 接口。"""
 
-        contact = request["contact"]
-        message = request["message"]
-        chat_id = request.get("chat_id", CONFIG["tg_chat_id"])
+    def __init__(
+        self,
+        monitors: dict[str, PlatformMonitor],
+        senders: dict[str, PlatformSender],
+        syncers: dict[str, MessageSyncer],
+        notifier: NotificationChannel,
+        suggestions: SuggestionEngine,
+        relationships: RelationshipTracker,
+        contacts: ContactStore,
+        browser: BrowserAutomation,
+    ):
+        self.monitors = monitors
+        self.senders = senders
+        self.syncers = syncers
+        self.notifier = notifier
+        self.suggestions = suggestions
+        self.relationships = relationships
+        self.contacts = contacts
+        self.browser = browser
+        self._running = True
+        self._error_counts: dict[str, int] = {}
 
-        logger.info(f"Sending reply to {contact}: {message[:30]}...")
-        result = await ig_sender.reply_to(contact, message)
+    async def poll_once(self, platform_id: str):
+        """单平台一次轮询。"""
+        monitor = self.monitors[platform_id]
+        result = await monitor.check_for_new()
 
-        if result.get("success"):
-            await tg_app.bot.send_message(chat_id, f"✅ 已发送给 {contact}: {message}")
-        else:
-            error = result.get("error", "未知错误")
-            text = f"❌ 发送失败: {error}"
-            if "available_contacts" in result:
-                text += f"\n可用联系人: {', '.join(result['available_contacts'][:5])}"
-            await tg_app.bot.send_message(chat_id, text)
+        if result.error:
+            self._error_counts[platform_id] = self._error_counts.get(platform_id, 0) + 1
+            logger.error(f"[{platform_id}] Poll error: {result.error}")
+            if "login" in result.error.lower() or "登录" in result.error:
+                await self.notifier.send_system_message(
+                    f"⚠️ [{platform_id}] 登录已过期，请手动登录"
+                )
+            return
+
+        self._error_counts[platform_id] = 0
+
+        # Deep sync for changed conversations
+        if result.new_messages and platform_id in self.syncers:
+            syncer = self.syncers[platform_id]
+            for msg in result.new_messages[:CONFIG.get("deep_sync_max_per_poll", 2)]:
+                try:
+                    await syncer.sync_conversation(
+                        msg.display_name, thread_id=msg.thread_id,
+                    )
+                except Exception as e:
+                    logger.warning(f"Deep sync failed for {msg.display_name}: {e}")
+
+        for msg in result.new_messages:
+            history = self.contacts.get_messages(msg.display_name, platform=platform_id)
+            contact = self.contacts.get_contact(msg.display_name, platform=platform_id)
+
+            stage = RelationshipStage.NEW
+            if contact:
+                try:
+                    stage = RelationshipStage(contact.relationship_stage)
+                except (ValueError, AttributeError):
+                    stage = RelationshipStage.NEW
+
+            ctx = SuggestionContext(
+                contact_name=msg.display_name,
+                incoming_message=msg.last_message,
+                conversation_history=history,
+                contact=contact,
+                relationship_stage=stage,
+            )
+            suggestions = await self.suggestions.get_suggestions(ctx)
+
+            event = NotificationEvent(
+                event_type="new_message",
+                contact_name=msg.display_name,
+                message=msg.last_message,
+                suggestions=tuple(suggestions),
+                contact=contact,
+            )
+            await self.notifier.notify(event)
+            logger.info(f"[{platform_id}] New message from {msg.display_name}: {msg.last_message[:30]}...")
+
+    async def reply_consumer(self):
+        """统一回复消费循环。"""
+        while self._running:
+            action = await self.notifier.get_pending_action(timeout=1.0)
+            if not action or action.action != "reply":
+                continue
+
+            platform_id = self._resolve_platform(action.contact)
+            sender = self.senders.get(platform_id)
+            if not sender:
+                logger.warning(f"No sender for platform {platform_id}")
+                continue
+
+            logger.info(f"Sending reply to {action.contact}: {action.message[:30]}...")
+            result = await sender.reply_to(action.contact, action.message)
+
+            # 获取 chat_id 用于回复通知
+            chat_id = dict(action.extra).get("chat_id", CONFIG["tg_chat_id"])
+
+            if result.success:
+                await self.notifier.send_system_message(
+                    f"✅ 已发送给 {action.contact}: {action.message}"
+                )
+            else:
+                text = f"❌ 发送失败: {result.error}"
+                if result.available_contacts:
+                    text += f"\n可用联系人: {', '.join(result.available_contacts[:5])}"
+                await self.notifier.send_system_message(text)
+
+    async def relationship_loop(self):
+        """关系维护循环。"""
+        while self._running:
+            try:
+                due = await self.relationships.get_due_contacts()
+                if due:
+                    logger.info(f"关系检查：{len(due)} 个联系人到期")
+
+                for contact in due:
+                    try:
+                        stage = RelationshipStage.NEW
+                        try:
+                            stage = RelationshipStage(contact.relationship_stage)
+                        except (ValueError, AttributeError):
+                            pass
+
+                        history = self.contacts.get_messages(
+                            contact.display_name or contact.username,
+                        )
+                        opener_ctx = OpenerContext(
+                            contact_name=contact.display_name or contact.username,
+                            stage=stage,
+                            time_context=self.relationships.get_time_context(),
+                            history=history,
+                            contact=contact,
+                        )
+                        openers = await self.suggestions.get_proactive_opener(opener_ctx)
+
+                        event = NotificationEvent(
+                            event_type="proactive_reminder",
+                            contact_name=contact.display_name or contact.username,
+                            contact=contact,
+                            openers=tuple(openers),
+                        )
+                        await self.notifier.notify(event)
+
+                        # 更新 last_reminded_at
+                        self.contacts.update_contact(
+                            contact.username,
+                            last_reminded_at=datetime.now().isoformat(),
+                        )
+                        logger.info(f"已发送提醒: {contact.display_name} ({contact.relationship_stage})")
+                    except Exception as e:
+                        logger.warning(f"处理联系人 {contact.display_name} 提醒失败: {e}")
+
+            except Exception as e:
+                logger.exception(f"关系检查循环异常: {e}")
+
+            base = CONFIG.get("relationship_check_interval", 1800)
+            jitter = random.uniform(0.8, 1.2)
+            await asyncio.sleep(base * jitter)
+
+    async def init_relationships(self):
+        """首次启动时用 AI 分析所有联系人的聊天记录，自动设置兴趣和关系阶段。"""
+        version_file = Path(CONFIG["base_dir"]) / ".relationship_init_v2"
+        if version_file.exists():
+            logger.info("关系初始化已完成，跳过")
+            return
+
+        all_contacts = self.contacts.list_contacts()
+        uninitialized = [
+            c for c in all_contacts
+            if (c.interest_level == "none" or c.interest_level.value == "none"
+                if hasattr(c.interest_level, "value") else c.interest_level == "none")
+            and c.message_count > 0
+        ]
+
+        if not uninitialized:
+            version_file.write_text("done")
+            return
+
+        logger.info(f"开始分析 {len(uninitialized)} 个联系人的关系状态...")
+        updated = 0
+
+        for contact in uninitialized:
+            name = contact.display_name or contact.username
+            history = self.contacts.get_messages(name, limit=20)
+            if not history:
+                continue
+
+            analysis = await self.suggestions.analyze_relationship(name, history)
+            if analysis.interest_level.value != "none":
+                stage_info = self.relationships.get_stage_info(analysis.relationship_stage.value)
+                self.contacts.update_contact(
+                    name,
+                    interest_level=analysis.interest_level.value,
+                    relationship_stage=analysis.relationship_stage.value,
+                    proactive_interval_hours=stage_info.interval_h,
+                )
+                logger.info(f"  {name}: interest={analysis.interest_level.value}, stage={analysis.relationship_stage.value}")
+                updated += 1
+
+        version_file.write_text("done")
+
+        if updated > 0:
+            await self.notifier.send_system_message(
+                f"🔍 已自动分析 {len(uninitialized)} 个联系人，{updated} 个标记为感兴趣"
+            )
+        logger.info(f"关系初始化完成: 分析 {len(uninitialized)} 个, 标记 {updated} 个")
+
+    async def startup_sync(self):
+        """启动时同步：根据模式执行首次/恢复同步。"""
+        for platform_id, syncer in self.syncers.items():
+            try:
+                run_mode = syncer.determine_run_mode()
+                logger.info(f"[{platform_id}] Run mode: {run_mode.value}")
+
+                async def _notify(text):
+                    await self.notifier.send_system_message(text)
+
+                if run_mode == SyncMode.FIRST_RUN:
+                    await syncer.first_run_sync(notify_callback=_notify)
+                elif run_mode in (SyncMode.RECOVERY_LIGHT, SyncMode.RECOVERY_DEEP):
+                    await syncer.recovery_sync(mode=run_mode, notify_callback=_notify)
+                else:
+                    # Normal mode - just log
+                    logger.info(f"[{platform_id}] Normal mode, no startup sync needed")
+            except Exception as e:
+                logger.error(f"[{platform_id}] Startup sync error: {e}")
+
+    def _resolve_platform(self, contact_name: str) -> str:
+        """按联系人名称查找其所在平台。"""
+        for pid in self.monitors:
+            if self.contacts.contact_exists(contact_name, platform=pid):
+                return pid
+        return list(self.monitors.keys())[0] if self.monitors else "instagram"
+
+    def stop(self):
+        self._running = False
 
 
-async def polling_loop(tg_app):
-    """IG 轮询主循环，含随机抖动和错误退避"""
-    global _error_count
+# ── 工厂函数（组合根） ──
 
-    while _running:
-        try:
-            await poll_once(tg_app)
-        except Exception as e:
-            _error_count += 1
-            logger.exception(f"Poll exception ({_error_count}): {e}")
+def create_orchestrator(enabled_platforms: list[str] | None = None) -> Orchestrator:
+    """组装所有依赖。这是唯一的组合根。"""
+    from impl.cdp_browser import CDPBrowserAutomation
+    from impl.contacts_db_impl import JSONContactStore
+    from impl.tg_bot_impl import TelegramChannel
+    from impl.ai_suggest_impl import OpenAISuggestionEngine
+    from impl.relationship_impl import DefaultRelationshipTracker
+    from impl.registry import get_entry
 
-        # 随机抖动 ±30%
-        base = CONFIG["check_interval"]
-        jitter = random.uniform(0.7, 1.3)
+    if enabled_platforms is None:
+        enabled_platforms = CONFIG.get("enabled_platforms", ["instagram"])
 
-        if _error_count >= CONFIG["max_retries"]:
-            wait = 120  # 连续错误，退避 2 分钟
-            logger.warning(f"Too many errors ({_error_count}), backing off {wait}s")
-        elif _error_count > 0:
-            wait = CONFIG["retry_delay"]
-        else:
-            wait = base * jitter
+    browser = CDPBrowserAutomation()
+    contacts = JSONContactStore()
+    notifier = TelegramChannel()
+    suggestions = OpenAISuggestionEngine()
+    relationships = DefaultRelationshipTracker(contacts=contacts)
 
-        logger.info(f"Next poll in {wait:.0f}s")
-        await asyncio.sleep(wait)
+    monitors: dict[str, PlatformMonitor] = {}
+    senders: dict[str, PlatformSender] = {}
+    syncers: dict[str, MessageSyncer] = {}
 
+    for pid in enabled_platforms:
+        entry = get_entry(pid)
+        monitors[pid] = entry.monitor_cls(browser=browser, contacts=contacts)
+        senders[pid] = entry.sender_cls(browser=browser, contacts=contacts)
+        if entry.syncer_cls:
+            syncers[pid] = entry.syncer_cls(browser=browser, contacts=contacts)
 
-async def main():
-    """主入口：初始化 -> 启动 TG Bot -> 并行运行轮询和回复消费"""
-    global _running
-
-    logger.info("=" * 50)
-    logger.info("IG-TG Bot starting...")
-    logger.info(f"IG user: {CONFIG['ig_username']}")
-    logger.info(f"Poll interval: {CONFIG['check_interval']}s (±30% jitter)")
-    logger.info("=" * 50)
-
-    # 创建截图目录
-    Path(CONFIG["screenshot_dir"]).mkdir(exist_ok=True)
-
-    # 创建 TG Bot
-    tg_app = tg_bot.create_app()
-
-    # 信号处理：优雅关闭
-    loop = asyncio.get_event_loop()
-
-    async def _shutdown():
-        global _running
-        logger.info("Shutdown signal received...")
-        _running = False
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda: asyncio.create_task(_shutdown()))
-
-    try:
-        # python-telegram-bot v20+ 正确集成方式
-        await tg_app.initialize()
-        await tg_app.start()
-        await tg_app.updater.start_polling()
-
-        logger.info("TG Bot started, beginning IG polling...")
-        await tg_app.bot.send_message(CONFIG["tg_chat_id"], "🤖 IG-TG Bot 已启动")
-
-        # return_exceptions=True 防止一个任务崩溃杀死全部
-        await asyncio.gather(
-            polling_loop(tg_app),
-            reply_consumer(tg_app),
-            return_exceptions=True
-        )
-    except Exception as e:
-        logger.exception(f"Fatal error: {e}")
-    finally:
-        logger.info("Shutting down...")
-        await tg_app.updater.stop()
-        await tg_app.stop()
-        await tg_app.shutdown()
-        logger.info("Bye!")
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    return Orchestrator(
+        monitors=monitors,
+        senders=senders,
+        syncers=syncers,
+        notifier=notifier,
+        suggestions=suggestions,
+        relationships=relationships,
+        contacts=contacts,
+        browser=browser,
+    )
