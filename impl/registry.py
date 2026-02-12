@@ -44,4 +44,13 @@ def _auto_register():
         syncer_cls=IGMessageSyncer,
     ))
 
+    from impl.platforms.fb.monitor import FBMonitor
+    from impl.platforms.fb.sender import FBSender
+
+    register("messenger", PlatformEntry(
+        monitor_cls=FBMonitor,
+        sender_cls=FBSender,
+        syncer_cls=None,  # Messenger deep sync 暂未实现
+    ))
+
 _auto_register()

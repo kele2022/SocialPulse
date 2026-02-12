@@ -12,12 +12,25 @@ from models import NotificationEvent, UserAction
 
 logger = logging.getLogger(__name__)
 
+# 平台标签映射
+_PLATFORM_TAGS: dict[str, str] = {
+    "instagram": "[IG]",
+    "messenger": "[FB]",
+}
+
+
+def _platform_tag(contact) -> str:
+    """从 Contact 或 NotificationEvent 获取平台标签。"""
+    platform = ""
+    if contact and hasattr(contact, "platform"):
+        platform = contact.platform if isinstance(contact.platform, str) else ""
+    return _PLATFORM_TAGS.get(platform, "")
+
 
 class TelegramChannel(NotificationChannel):
     """Telegram 通知渠道，封装 tg_bot.py。
 
-    阶段 1 策略：tg_bot.py 内部直接调用 contacts_db 和 relationship 的部分保持不变，
-    通过 UserAction 返回给 orchestrator 处理需要跨模块协调的操作。
+    支持多平台标签 [IG] / [FB]，通过 Contact.platform 自动判断。
     """
 
     def __init__(self):
@@ -28,18 +41,24 @@ class TelegramChannel(NotificationChannel):
             logger.warning("TelegramChannel not started, cannot notify")
             return
 
+        tag = _platform_tag(event.contact)
+
         if event.event_type == "new_message":
+            # 在联系人名前加平台标签
+            display_name = f"{tag} {event.contact_name}" if tag else event.contact_name
             await _tg.notify_new_message(
                 self._app,
-                event.contact_name,
+                display_name,
                 event.message,
                 suggestions=list(event.suggestions) if event.suggestions else None,
             )
         elif event.event_type == "proactive_reminder":
-            # 将 Contact dataclass 转为 dict（兼容旧 tg_bot API）
             contact_dict = _contact_to_dict(event.contact) if event.contact else {
                 "display_name": event.contact_name,
             }
+            # 在 display_name 前加平台标签
+            if tag and "display_name" in contact_dict:
+                contact_dict["display_name"] = f"{tag} {contact_dict['display_name']}"
             await _tg.notify_proactive_reminder(
                 self._app,
                 contact_dict,

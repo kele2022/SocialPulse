@@ -280,7 +280,9 @@ def create_orchestrator(enabled_platforms: list[str] | None = None) -> Orchestra
     if enabled_platforms is None:
         enabled_platforms = CONFIG.get("enabled_platforms", ["instagram"])
 
-    browser = CDPBrowserAutomation()
+    # 多平台时启用 TabManager，每平台专属 Tab
+    use_tab_manager = len(enabled_platforms) > 1
+    browser = CDPBrowserAutomation(use_tab_manager=use_tab_manager)
     contacts = JSONContactStore()
     notifier = TelegramChannel()
     suggestions = OpenAISuggestionEngine()

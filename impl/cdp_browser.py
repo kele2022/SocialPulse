@@ -3,20 +3,37 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
+import websockets
+
 import cdp_core
+from config import CONFIG
 from interfaces import BrowserAutomation
+from impl.tab_manager import TabManager
+
+logger = logging.getLogger(__name__)
+
+# 平台 → 首页 URL 映射（TabManager 用于查找/创建 Tab）
+_PLATFORM_URLS: dict[str, str] = {
+    "instagram": "https://www.instagram.com/direct/inbox/",
+    "messenger": "https://www.messenger.com/",
+}
 
 
 class CDPBrowserAutomation(BrowserAutomation):
     """基于 Chrome DevTools Protocol 的浏览器自动化实现。
 
     委托 cdp_core.py 的所有函数，增加 per-platform 独立锁。
+    多平台模式下通过 TabManager 为每个平台分配专属 Tab。
     """
 
-    def __init__(self):
+    def __init__(self, use_tab_manager: bool = False):
         self._locks: dict[str, asyncio.Lock] = {}
+        self._tab_manager: TabManager | None = None
+        if use_tab_manager:
+            self._tab_manager = TabManager(cdp_port=CONFIG["cdp_port"])
 
     def _get_lock(self, lock_id: str) -> asyncio.Lock:
         if lock_id not in self._locks:
@@ -27,7 +44,21 @@ class CDPBrowserAutomation(BrowserAutomation):
         return await cdp_core.ensure_chrome()
 
     async def connect(self, target_id: str | None = None) -> Any:
-        """建立 WebSocket 连接。target_id 暂时忽略（阶段 3 集成 TabManager）。"""
+        """建立 WebSocket 连接。
+
+        - target_id 传入 platform_id（如 "instagram"）时，通过 TabManager 获取专属 Tab
+        - 未启用 TabManager 或 target_id 为 None 时，使用默认连接
+        """
+        if self._tab_manager and target_id:
+            url = _PLATFORM_URLS.get(target_id, "")
+            if url:
+                try:
+                    ws_url = await self._tab_manager.ensure_tab(target_id, url)
+                    return await websockets.connect(ws_url, max_size=50 * 1024 * 1024)
+                except Exception as e:
+                    logger.warning(f"TabManager 连接失败 ({target_id}): {e}, 回退到默认连接")
+                    self._tab_manager.invalidate(target_id)
+
         return await cdp_core.connect()
 
     async def navigate(self, connection: Any, url: str, wait: float = 5) -> None:

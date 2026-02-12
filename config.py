@@ -16,11 +16,30 @@ def _parse_list(value: str) -> list[str]:
     return [_ALIASES.get(s, s) for s in raw]
 
 
+def _scan_platforms() -> dict[str, dict]:
+    """扫描 XX_ENABLED 环境变量，构建平台配置字典。"""
+    platforms = {}
+    prefix_map = {
+        "IG": "instagram",
+        "FB": "messenger",
+        "WA": "whatsapp",
+    }
+    for prefix, platform_id in prefix_map.items():
+        enabled = os.getenv(f"{prefix}_ENABLED", "false").lower() == "true"
+        if enabled:
+            platforms[platform_id] = {
+                "username": os.getenv(f"{prefix}_USERNAME", ""),
+                "check_interval": int(os.getenv(f"{prefix}_CHECK_INTERVAL", "300")),
+            }
+    return platforms
+
+
 CONFIG = {
     # 启用的平台列表
     "enabled_platforms": _parse_list(os.getenv("ENABLED_PLATFORMS", "ig")),
+    "platform_configs": _scan_platforms(),
 
-    # Instagram
+    # Instagram（向后兼容）
     "ig_username": os.getenv("IG_USERNAME", ""),
     "cdp_port": int(os.getenv("CDP_PORT", "9222")),
     "chrome_setup_script": os.getenv("CHROME_SETUP_SCRIPT",
