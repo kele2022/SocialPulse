@@ -284,9 +284,9 @@ def create_orchestrator(enabled_platforms: list[str] | None = None) -> Orchestra
     use_tab_manager = len(enabled_platforms) > 1
     browser = CDPBrowserAutomation(use_tab_manager=use_tab_manager)
     contacts = JSONContactStore()
-    notifier = TelegramChannel()
     suggestions = OpenAISuggestionEngine()
     relationships = DefaultRelationshipTracker(contacts=contacts)
+    notifier = TelegramChannel(contacts=contacts, relationships=relationships)
 
     monitors: dict[str, PlatformMonitor] = {}
     senders: dict[str, PlatformSender] = {}

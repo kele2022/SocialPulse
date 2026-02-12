@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 from typing import Any
 
-import ig_sender as _ig
+import cdp_core
 from impl.cdp_base import CDPBasedSender
+from impl.platforms.ig.scripts import (
+    CLICK_MESSAGE_BUTTON_JS, FIND_CONTACT_JS, FOCUS_INPUT_JS,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class IGSender(CDPBasedSender):
@@ -20,10 +28,57 @@ class IGSender(CDPBasedSender):
         return "https://www.instagram.com/direct/inbox/"
 
     async def _find_and_click_contact(self, conn: Any, name: str) -> dict:
-        return await _ig.find_and_click_contact(conn, name)
+        """在收件箱中找到并点击联系人。"""
+        doc_result = await cdp_core.cdp(conn, "Runtime.evaluate", {
+            "expression": "document",
+            "returnByValue": False,
+        })
+        object_id = doc_result.get("result", {}).get("objectId")
+        if not object_id:
+            return {"success": False, "error": "Cannot get document objectId"}
+
+        result = await cdp_core.cdp(conn, "Runtime.callFunctionOn", {
+            "objectId": object_id,
+            "functionDeclaration": FIND_CONTACT_JS,
+            "arguments": [{"value": name}],
+            "returnByValue": True,
+        })
+
+        try:
+            return json.loads(result.get("result", {}).get("value", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            return {"success": False, "error": "Parse failed"}
 
     async def _send_message_in_thread(self, conn: Any, message: str) -> dict:
-        return await _ig.send_message(conn, message)
+        """在当前对话中发送消息。"""
+        focused = await cdp_core.js(conn, FOCUS_INPUT_JS)
+        if not focused:
+            return {"success": False, "error": "Message input not found"}
+
+        await asyncio.sleep(0.3)
+        await cdp_core.cdp(conn, "Input.insertText", {"text": message})
+        await asyncio.sleep(0.5)
+
+        for event_type in ["keyDown", "keyUp"]:
+            await cdp_core.cdp(conn, "Input.dispatchKeyEvent", {
+                "type": event_type,
+                "key": "Enter",
+                "code": "Enter",
+                "windowsVirtualKeyCode": 13,
+                "nativeVirtualKeyCode": 13,
+            })
+
+        return {"success": True}
 
     async def _send_via_fallback(self, conn: Any, contact_name: str, message: str) -> dict | None:
-        return await _ig.send_via_profile(conn, contact_name, message)
+        """通过用户主页发送消息（备用方案）。"""
+        profile_url = f"https://www.instagram.com/{contact_name}/"
+        await cdp_core.nav(conn, profile_url, 5)
+        await cdp_core.dismiss_popups(conn)
+
+        click = await cdp_core.js(conn, CLICK_MESSAGE_BUTTON_JS)
+        if click != "clicked":
+            return {"success": False, "error": f"Profile '{contact_name}' has no message button"}
+
+        await asyncio.sleep(4)
+        return await self._send_message_in_thread(conn, message)

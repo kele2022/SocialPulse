@@ -7,9 +7,9 @@ import logging
 import os
 from typing import Any
 
-import ig_monitor as _ig
 from config import CONFIG
 from impl.cdp_base import CDPBasedMonitor
+from impl.platforms.ig.scripts import SCRAPE_INBOX_JS, SCROLL_INBOX_JS
 from models import Conversation
 
 logger = logging.getLogger(__name__)
@@ -27,13 +27,13 @@ class IGMonitor(CDPBasedMonitor):
         return "https://www.instagram.com/direct/inbox/"
 
     def scrape_js(self) -> str:
-        return _ig._SCRAPE_JS
+        return SCRAPE_INBOX_JS
 
     def post_nav_wait(self) -> float:
         return 3.0
 
     async def _scroll_inbox(self, conn: Any) -> bool:
-        result = await self._browser.execute_js(conn, _ig._SCROLL_INBOX_JS, timeout=5)
+        result = await self._browser.execute_js(conn, SCROLL_INBOX_JS, timeout=5)
         return result == "scrolled"
 
     def _load_last_state(self) -> dict:
