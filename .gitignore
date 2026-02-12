@@ -4,6 +4,11 @@
 # 数据文件
 contacts.json
 last_state.json
+sync_state.json
+
+# 运行时状态
+.relationship_init_v2
+state/
 
 # 日志
 logs/
@@ -12,10 +17,14 @@ logs/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
 
 # 截图和临时文件
 screenshots/
 /tmp/
+
+# macOS
+.DS_Store
 
 # Chrome 用户配置目录
 .chrome-ig-profile/
