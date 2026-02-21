@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 _PLATFORM_TAGS: dict[str, str] = {
     "instagram": "[IG]",
     "messenger": "[FB]",
+    "tiktok": "[TK]",
 }
 
 # callback_data 使用 UUID 映射表

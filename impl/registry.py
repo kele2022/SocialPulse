@@ -44,13 +44,15 @@ def _auto_register():
         syncer_cls=IGMessageSyncer,
     ))
 
-    from impl.platforms.fb.monitor import FBMonitor
-    from impl.platforms.fb.sender import FBSender
+    from impl.platforms.tiktok.monitor import TKMonitor
+    from impl.platforms.tiktok.sender import TKSender
+    from impl.platforms.tiktok.syncer import TKMessageSyncer
 
-    register("messenger", PlatformEntry(
-        monitor_cls=FBMonitor,
-        sender_cls=FBSender,
-        syncer_cls=None,  # Messenger deep sync 暂未实现
+    register("tiktok", PlatformEntry(
+        monitor_cls=TKMonitor,
+        sender_cls=TKSender,
+        syncer_cls=TKMessageSyncer,
     ))
+
 
 _auto_register()

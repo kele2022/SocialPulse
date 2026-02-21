@@ -11,7 +11,7 @@ load_dotenv(_env_path)
 
 def _parse_list(value: str) -> list[str]:
     """解析逗号分隔列表: "ig,fb" -> ["instagram", "messenger"]"""
-    _ALIASES = {"ig": "instagram", "fb": "messenger"}
+    _ALIASES = {"ig": "instagram", "fb": "messenger", "tk": "tiktok"}
     raw = [s.strip() for s in value.split(",") if s.strip()]
     return [_ALIASES.get(s, s) for s in raw]
 
@@ -23,6 +23,7 @@ def _scan_platforms() -> dict[str, dict]:
         "IG": "instagram",
         "FB": "messenger",
         "WA": "whatsapp",
+        "TK": "tiktok",
     }
     for prefix, platform_id in prefix_map.items():
         enabled = os.getenv(f"{prefix}_ENABLED", "false").lower() == "true"
