@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 # 平台 → 首页 URL 映射（TabManager 用于查找/创建 Tab）
 _PLATFORM_URLS: dict[str, str] = {
     "instagram": "https://www.instagram.com/direct/inbox/",
+    "tiktok": "https://www.tiktok.com/messages",
     "messenger": "https://www.messenger.com/",
 }
 
@@ -63,6 +64,10 @@ class CDPBrowserAutomation(BrowserAutomation):
 
     async def navigate(self, connection: Any, url: str, wait: float = 5) -> None:
         await cdp_core.nav(connection, url, wait)
+
+    async def go_back(self, connection: Any, wait: float = 3) -> bool:
+        """浏览器后退，比整页刷新更自然。"""
+        return await cdp_core.go_back(connection, wait)
 
     async def execute_js(self, connection: Any, expression: str, timeout: float = 30) -> Any:
         return await cdp_core.js(connection, expression, timeout=timeout)

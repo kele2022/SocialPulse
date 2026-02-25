@@ -45,9 +45,16 @@ class TKMessageSyncer(MessageSyncer):
     ) -> SyncResult:
         conn = await self._browser.connect()
         try:
-            await self._browser.navigate(
-                conn, "https://www.tiktok.com/messages", 5,
-            )
+            # 检测当前页面，已在消息页则跳过导航
+            current_url = await self._browser.execute_js(
+                conn, "window.location.href"
+            ) or ""
+            if "tiktok.com/messages" not in current_url:
+                await self._browser.navigate(
+                    conn, "https://www.tiktok.com/messages", 10,
+                )
+            else:
+                await asyncio.sleep(2)
             result = await self._sync_one(
                 conn, display_name,
                 thread_id=thread_id,
@@ -93,7 +100,7 @@ class TKMessageSyncer(MessageSyncer):
         conn = await self._browser.connect()
         try:
             await self._browser.navigate(
-                conn, "https://www.tiktok.com/messages", 7,
+                conn, "https://www.tiktok.com/messages", 10,
             )
             if not await self._browser.check_login(conn):
                 logger.warning("TikTok not logged in, skipping first run sync")
@@ -171,7 +178,7 @@ class TKMessageSyncer(MessageSyncer):
         conn = await self._browser.connect()
         try:
             await self._browser.navigate(
-                conn, "https://www.tiktok.com/messages", 7,
+                conn, "https://www.tiktok.com/messages", 10,
             )
             if not await self._browser.check_login(conn):
                 logger.warning("TikTok not logged in, skipping recovery sync")
@@ -367,9 +374,8 @@ class TKMessageSyncer(MessageSyncer):
                         platform="tiktok",
                     )
         finally:
-            await self._browser.navigate(
-                conn, "https://www.tiktok.com/messages", 5,
-            )
+            # TK 是分栏布局，左侧对话列表始终可见，不需要导航回去
+            await asyncio.sleep(1)
 
         return result
 

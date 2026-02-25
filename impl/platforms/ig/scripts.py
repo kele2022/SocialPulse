@@ -236,6 +236,25 @@ CLICK_CONVERSATION_JS = """
 })
 """
 
+# 收件箱侧边栏滚动回顶部 JS
+SCROLL_INBOX_TOP_JS = """
+(function() {
+    var allDivs = document.querySelectorAll('div');
+    for (var i = 0; i < allDivs.length; i++) {
+        var d = allDivs[i];
+        var style = window.getComputedStyle(d);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && d.scrollHeight > 100) {
+            var rect = d.getBoundingClientRect();
+            if (rect.left < 400 && rect.width > 50 && rect.width < 500) {
+                d.scrollTop = 0;
+                return 'scrolled_top';
+            }
+        }
+    }
+    return 'no_container';
+})()
+"""
+
 # 对话详情页向上滚动 JS
 SCROLL_UP_JS = """
 (function() {

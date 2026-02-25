@@ -15,8 +15,8 @@ import cdp_core
 from config import CONFIG
 from impl.contacts_db_impl import message_fingerprint
 from impl.platforms.ig.scripts import (
-    CLICK_CONVERSATION_JS, SCRAPE_INBOX_JS, SCROLL_INBOX_JS,
-    SCROLL_UP_JS, THREAD_SCRAPE_JS,
+    FIND_CONTACT_JS, SCRAPE_INBOX_JS, SCROLL_INBOX_JS,
+    SCROLL_INBOX_TOP_JS, SCROLL_UP_JS, THREAD_SCRAPE_JS,
 )
 from interfaces import BrowserAutomation, ContactStore, MessageSyncer
 from models import SyncMode, SyncResult
@@ -45,9 +45,17 @@ class IGMessageSyncer(MessageSyncer):
     ) -> SyncResult:
         conn = await self._browser.connect()
         try:
-            await self._browser.navigate(
-                conn, "https://www.instagram.com/direct/inbox/", 5,
-            )
+            # IG 分栏布局：只要在 /direct/ 下（包括 /direct/t/XXXXX/），
+            # 左侧对话列表始终可见，不需要导航回 /direct/inbox/
+            current_url = await self._browser.execute_js(
+                conn, "window.location.href"
+            ) or ""
+            if "instagram.com/direct" not in current_url:
+                await self._browser.navigate(
+                    conn, "https://www.instagram.com/direct/inbox/", 10,
+                )
+            else:
+                await asyncio.sleep(1)
             result = await self._sync_one(
                 conn, display_name,
                 thread_id=thread_id,
@@ -93,7 +101,7 @@ class IGMessageSyncer(MessageSyncer):
         conn = await self._browser.connect()
         try:
             await self._browser.navigate(
-                conn, "https://www.instagram.com/direct/inbox/", 7,
+                conn, "https://www.instagram.com/direct/inbox/", 10,
             )
             if not await self._browser.check_login(conn):
                 logger.warning("IG not logged in, skipping first run sync")
@@ -171,7 +179,7 @@ class IGMessageSyncer(MessageSyncer):
         conn = await self._browser.connect()
         try:
             await self._browser.navigate(
-                conn, "https://www.instagram.com/direct/inbox/", 7,
+                conn, "https://www.instagram.com/direct/inbox/", 10,
             )
             if not await self._browser.check_login(conn):
                 logger.warning("IG not logged in, skipping recovery sync")
@@ -368,9 +376,8 @@ class IGMessageSyncer(MessageSyncer):
                         sync_source="thread_scrape",
                     )
         finally:
-            await self._browser.navigate(
-                conn, "https://www.instagram.com/direct/inbox/", 5,
-            )
+            # IG 是分栏布局，左侧对话列表始终可见，不需要导航回去
+            await asyncio.sleep(1)
 
         return result
 
@@ -394,11 +401,13 @@ class IGMessageSyncer(MessageSyncer):
         return ""
 
     async def _click_conversation(self, conn, display_name: str) -> bool:
-        """点击收件箱中的对话进入详情页。"""
-        result = await self._browser.execute_js_with_args(
-            conn, CLICK_CONVERSATION_JS, [{"value": display_name}], timeout=5,
-        )
-        if result == "clicked":
+        """点击收件箱中的对话进入详情页（使用 FIND_CONTACT_JS）。"""
+        # 先把左侧收件箱列表滚动回顶部，确保从头开始搜索
+        await self._browser.execute_js(conn, SCROLL_INBOX_TOP_JS, timeout=3)
+        await asyncio.sleep(0.5)
+
+        data = await self._find_contact(conn, display_name)
+        if data.get("success"):
             await asyncio.sleep(random.uniform(3, 5))
             return True
 
@@ -407,15 +416,35 @@ class IGMessageSyncer(MessageSyncer):
             if scroll_result != "scrolled":
                 break
             await asyncio.sleep(1)
-            result = await self._browser.execute_js_with_args(
-                conn, CLICK_CONVERSATION_JS, [{"value": display_name}], timeout=5,
-            )
-            if result == "clicked":
+            data = await self._find_contact(conn, display_name)
+            if data.get("success"):
                 await asyncio.sleep(random.uniform(3, 5))
                 return True
 
         logger.warning(f"Could not click conversation: {display_name}")
         return False
+
+    async def _find_contact(self, conn, name: str) -> dict:
+        """通过 FIND_CONTACT_JS 查找并点击联系人。"""
+        doc_result = await cdp_core.cdp(conn, "Runtime.evaluate", {
+            "expression": "document",
+            "returnByValue": False,
+        })
+        object_id = doc_result.get("result", {}).get("objectId")
+        if not object_id:
+            return {"success": False, "error": "Cannot get document objectId"}
+
+        result = await cdp_core.cdp(conn, "Runtime.callFunctionOn", {
+            "objectId": object_id,
+            "functionDeclaration": FIND_CONTACT_JS,
+            "arguments": [{"value": name}],
+            "returnByValue": True,
+        })
+
+        try:
+            return json.loads(result.get("result", {}).get("value", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            return {"success": False, "error": "Parse failed"}
 
     async def _scroll_up(self, conn) -> bool:
         result = await self._browser.execute_js(conn, SCROLL_UP_JS, timeout=5)

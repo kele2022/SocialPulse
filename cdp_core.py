@@ -151,6 +151,19 @@ async def nav(ws, url, wait=5):
     await asyncio.sleep(wait)
 
 
+async def go_back(ws, wait=3):
+    """浏览器后退（模拟点击返回），比 Page.navigate 更自然。"""
+    entries = await cdp(ws, "Page.getNavigationHistory", {})
+    idx = entries.get("currentIndex", 0)
+    if idx > 0:
+        items = entries.get("entries", [])
+        target = items[idx - 1]
+        await cdp(ws, "Page.navigateToHistoryEntry", {"entryId": target["id"]})
+        await asyncio.sleep(wait)
+        return True
+    return False
+
+
 async def screenshot(ws, path=None):
     """截图并保存到文件
 
@@ -213,20 +226,34 @@ async def dismiss_popups(ws):
 
 
 async def check_login(ws):
-    """检查 Instagram 是否已登录
+    """检查当前页面平台是否已登录（自动识别 IG / TikTok）。
 
     返回 True 表示已登录，False 表示未登录。
     """
     try:
         result = await js(ws, """
             (function() {
-                // 检查是否在登录页
-                if (window.location.pathname === '/accounts/login/') return false;
-                // 检查页面是否有已登录标志
-                const nav = document.querySelector('nav');
+                var host = window.location.hostname;
+                var path = window.location.pathname;
+
+                // ── TikTok ──
+                if (host.includes('tiktok.com')) {
+                    // 被重定向到登录页
+                    if (path.startsWith('/login')) return false;
+                    // 已登录：消息页有对话列表或头像菜单
+                    if (document.querySelector('[data-e2e="chat-list"]')) return true;
+                    if (document.querySelector('[data-e2e="profile-icon"]')) return true;
+                    // 兜底：检查页面是否有用户头像（已登录标志）
+                    var avatar = document.querySelector('img[alt][src*="tiktokcdn"]');
+                    if (avatar) return true;
+                    return false;
+                }
+
+                // ── Instagram（默认） ──
+                if (path === '/accounts/login/') return false;
+                var nav = document.querySelector('nav');
                 if (nav) return true;
-                // 检查是否有搜索按钮等已登录元素
-                const svg = document.querySelectorAll('svg[aria-label]');
+                var svg = document.querySelectorAll('svg[aria-label]');
                 return svg.length > 3;
             })()
         """, timeout=10)

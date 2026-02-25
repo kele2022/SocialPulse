@@ -107,7 +107,8 @@ class JSONContactStore(ContactStore):
         self._ensure_fields(contact)
         for key in ("display_name", "nickname", "notes", "tags", "category", "avatar_url",
                      "interest_level", "relationship_stage", "last_proactive_at",
-                     "proactive_interval_hours", "platform", "last_reminded_at"):
+                     "proactive_interval_hours", "platform", "last_reminded_at",
+                     "last_chat_at"):
             if key in kwargs:
                 contact[key] = kwargs[key]
         contact["updated_at"] = datetime.now().isoformat()

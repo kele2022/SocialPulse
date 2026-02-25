@@ -223,7 +223,7 @@ class CDPBasedSender(PlatformSender):
         try:
             conn = await self._browser.connect()
             try:
-                await self._browser.navigate(conn, self.inbox_url, 4)
+                await self._browser.navigate(conn, self.inbox_url, 10)
                 await self._browser.dismiss_popups(conn)
 
                 click = await self._find_and_click_contact(conn, contact_name)
@@ -246,7 +246,7 @@ class CDPBasedSender(PlatformSender):
                         available_contacts=tuple(click.get("available", [])),
                     )
 
-                await asyncio.sleep(3)
+                await asyncio.sleep(10)
                 send = await self._send_message_in_thread(conn, message)
                 if not send.get("success"):
                     shot = await self._browser.screenshot(conn)

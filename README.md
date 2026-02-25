@@ -1,4 +1,4 @@
-# IG-TG Bot
+# SocialPulse
 
 多平台社交消息自动化系统。通过 Chrome DevTools Protocol (CDP) 实时监控 Instagram / TikTok 私信收件箱，结合 Telegram Bot 推送通知、AI 回复建议和关系维护提醒。
 
@@ -262,7 +262,7 @@ ensure_chrome()
   ├─ 检查 localhost:9222 是否可达
   ├─ 不可达 → 执行 chrome_setup.sh 启动 Chrome
   │    └─ --remote-debugging-port=9222
-  │    └─ --user-data-dir=$HOME/.chrome-ig-profile  ← 持久化登录
+  │    └─ --user-data-dir=$HOME/.chrome-social-pulse-profile  ← 持久化登录
   └─ 可达 → 直接使用
 
 connect(platform_id)
@@ -457,7 +457,7 @@ RELATIONSHIP_CHECK_INTERVAL=1800  # 关系检查间隔（30min）
 ### Chrome 连接原理
 
 1. `main.py` 启动时调用 `ensure_chrome()`，自动启动远程调试 Chrome
-2. 使用固定用户目录 `~/.chrome-ig-profile`，Cookie 和登录状态持久化
+2. 使用固定用户目录 `~/.chrome-social-pulse-profile`，Cookie 和登录状态持久化
 3. **只需首次手动登录**，后续重启自动保持登录
 4. 端口 `9222`，通过 WebSocket 连接标签页进行操控
 5. 独立实例，不干扰日常浏览器

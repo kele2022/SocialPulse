@@ -271,3 +271,34 @@ class MockRelationshipTracker(RelationshipTracker):
 
     def get_time_context(self):
         return "工作日 下午"
+
+
+# ── MockMessageSyncer ──
+
+class MockMessageSyncer(MessageSyncer):
+    """Mock MessageSyncer that records all calls."""
+
+    def __init__(self):
+        self.sync_calls: list[dict] = []
+        self.run_mode = SyncMode.NORMAL
+        self._first_run_result = {"synced": 0, "total_messages": 0}
+        self._recovery_result = {"synced": 0, "total_messages": 0}
+
+    async def sync_conversation(self, display_name, thread_id="",
+                                 max_scrolls=None, max_messages=200,
+                                 timeout=None) -> SyncResult:
+        self.sync_calls.append({
+            "display_name": display_name,
+            "thread_id": thread_id,
+        })
+        return SyncResult(success=True, new_messages=0)
+
+    def determine_run_mode(self) -> SyncMode:
+        return self.run_mode
+
+    async def first_run_sync(self, notify_callback=None) -> dict:
+        return self._first_run_result
+
+    async def recovery_sync(self, mode=SyncMode.RECOVERY_LIGHT,
+                             notify_callback=None) -> dict:
+        return self._recovery_result

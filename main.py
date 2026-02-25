@@ -22,7 +22,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     handlers=[
-        logging.FileHandler(log_dir / "ig_bot.log", encoding="utf-8"),
+        logging.FileHandler(log_dir / "social_pulse.log", encoding="utf-8"),
         logging.StreamHandler(),
     ],
 )
@@ -63,7 +63,7 @@ def _compute_wait(error_count: int, platform_id: str) -> float:
 async def main():
     """主入口。"""
     logger.info("=" * 50)
-    logger.info("IG-TG Bot starting (unified architecture)...")
+    logger.info("SocialPulse starting...")
     logger.info(f"IG user: {CONFIG.get('ig_username', '')}")
     logger.info(f"Poll interval: {CONFIG.get('check_interval', 300)}s (±30% jitter)")
     logger.info(f"Relationship check: {CONFIG.get('relationship_check_interval', 1800)}s (±20% jitter)")
@@ -86,7 +86,7 @@ async def main():
     try:
         # 启动 TG Bot
         await orch.notifier.start()
-        await orch.notifier.send_system_message("🤖 IG-TG Bot 已启动 (v2 架构)")
+        await orch.notifier.send_system_message("🤖 SocialPulse 已启动")
 
         # 启动时同步
         await orch.startup_sync()

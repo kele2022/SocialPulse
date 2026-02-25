@@ -265,12 +265,12 @@ THREAD_SCRAPE_JS = r"""
             var midX = containerRect.left + containerRect.width / 2;
             var blockMidX = rect.left + rect.width / 2;
 
-            // TikTok: 右侧=对方，左侧=我
+            // TikTok: 右侧=我，左侧=对方
             messages.push({
                 position: i,
                 type: 'text',
                 content: text.substring(0, 500),
-                sender: blockMidX > midX ? 'them' : 'me',
+                sender: blockMidX > midX ? 'me' : 'them',
                 time_raw: ''
             });
         }
@@ -336,19 +336,17 @@ THREAD_SCRAPE_JS = r"""
         var sysRegex = /^(你删除了|You deleted|You unsent|消息已撤回|This message was deleted|Encryption|加密)/;
         if (sysRegex.test(content)) continue;
 
-        // sender 判断：TikTok 布局 — 右侧=对方（带头像），左侧=我
-        var itemRect = item.getBoundingClientRect();
-        var itemMidX = itemRect.left + itemRect.width / 2;
-        var sender = itemMidX > midX ? 'them' : 'me';
-
-        // 头像确认：有头像的是对方（TikTok 只在对方消息旁显示头像）
-        var avatar = item.querySelector('img[alt]');
-        if (avatar) {
-            var avatarSrc = avatar.getAttribute('src') || '';
-            // 排除表情/贴纸图片，只考虑头像
-            if (avatarSrc.indexOf('avatar') >= 0 || avatarSrc.indexOf('musically') >= 0
-                || avatar.width <= 48) {
-                sender = 'them';
+        // sender 判断：chat-item 全宽，需要找内部气泡的实际位置
+        // 右侧气泡 = 我，左侧气泡 = 对方
+        var sender = 'them';
+        var innerDivs = item.querySelectorAll('div');
+        for (var d = 0; d < innerDivs.length; d++) {
+            var dRect = innerDivs[d].getBoundingClientRect();
+            // 找到有意义的窄子元素（消息气泡）
+            if (dRect.width > 20 && dRect.width < item.getBoundingClientRect().width * 0.8 && dRect.height > 8) {
+                var bubbleMidX = dRect.left + dRect.width / 2;
+                sender = bubbleMidX > midX ? 'me' : 'them';
+                break;
             }
         }
 
